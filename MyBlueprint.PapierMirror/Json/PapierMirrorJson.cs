@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace MyBlueprint.PapierMirror.Json;
 
@@ -13,6 +14,8 @@ namespace MyBlueprint.PapierMirror.Json;
 /// </summary>
 public static class PapierMirrorJson
 {
+    private static readonly JsonSerializerOptions SchemaOptions = CreateSchemaOptions();
+
     /// <summary>
     /// Serializes the supported models as a partial ProseMirror schema specification.
     /// </summary>
@@ -47,29 +50,55 @@ public static class PapierMirrorJson
         return new JsonObject { ["nodes"] = nodes, ["marks"] = marks }.ToJsonString();
     }
 
+    private static JsonSerializerOptions CreateSchemaOptions()
+    {
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(contract =>
+        {
+            if (!typeof(NodeAttributes).IsAssignableFrom(contract.Type) && !typeof(MarkAttributes).IsAssignableFrom(contract.Type))
+            {
+                return;
+            }
+
+            foreach (var property in contract.Properties)
+            {
+                var ignore = (property.AttributeProvider as MemberInfo)?.GetCustomAttribute<JsonIgnoreAttribute>();
+                if (ignore?.Condition == JsonIgnoreCondition.WhenWriting)
+                {
+                    property.Get = null;
+                }
+                else if (ignore?.Condition is JsonIgnoreCondition.WhenWritingDefault or JsonIgnoreCondition.WhenWritingNull)
+                {
+                    // Include omitted defaults through their original property converters and number handling.
+                    property.ShouldSerialize = static (_, _) => true;
+                }
+            }
+        });
+
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { TypeInfoResolver = resolver };
+        options.MakeReadOnly();
+        return options;
+    }
+
     private static JsonObject CreateSpec(Type attributeType)
     {
         // Use the JSON contract to include custom wire names and attributes that are null by default.
-        var contract = JsonSerializerOptions.Web.GetTypeInfo(attributeType);
+        var contract = SchemaOptions.GetTypeInfo(attributeType);
         var instance = contract.CreateObject?.Invoke();
         var defaults = instance == null ? null : JsonSerializer.SerializeToNode(instance, contract);
         var attributes = new JsonObject();
         foreach (var property in contract.Properties)
         {
-            var ignore = (property.AttributeProvider as MemberInfo)?.GetCustomAttribute<JsonIgnoreAttribute>();
-            if (property.Get == null || property.IsExtensionData || ignore?.Condition == JsonIgnoreCondition.WhenWriting)
+            if (property.Get == null || property.IsExtensionData)
             {
                 continue;
             }
 
             // ProseMirror treats an absent default as required, and an explicit null as optional.
             var attribute = new JsonObject();
-            if (!property.IsRequired && instance != null && defaults is JsonObject values)
+            if (!property.IsRequired && defaults != null)
             {
-                // A property omitted by WhenWritingDefault may have a non-null default such as false or 0.
-                attribute["default"] = values.TryGetPropertyValue(property.Name, out var value)
-                    ? value?.DeepClone()
-                    : JsonSerializer.SerializeToNode(property.Get(instance), JsonSerializerOptions.Web);
+                attribute["default"] = defaults[property.Name]?.DeepClone();
             }
 
             attributes.Add(property.Name, attribute);

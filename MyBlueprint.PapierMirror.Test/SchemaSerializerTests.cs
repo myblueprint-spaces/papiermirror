@@ -70,6 +70,22 @@ public class SchemaSerializerTests
     }
 
     [Test]
+    public async Task OmittedDefaultsUseThePropertyConverterAndNumberHandling()
+    {
+        var schema = new Schema([new FormattingNode()]);
+        using var document = JsonDocument.Parse(PapierMirrorJson.SerializeSchema(schema));
+        var nodes = document.RootElement.GetProperty("nodes");
+
+        using var _ = Assert.Multiple();
+        await Assert.That(GetDefault(nodes, "formatting", "mode").GetString()).IsEqualTo("Normal");
+        await Assert.That(GetDefault(nodes, "formatting", "index").GetString()).IsEqualTo("0");
+
+        // Serializing the schema must not change omission rules for ordinary document attributes.
+        var options = PapierMirrorJson.JsonOptions(schema);
+        await Assert.That(JsonSerializer.Serialize(new FormattingAttributes(), options)).IsEqualTo("{}");
+    }
+
+    [Test]
     public async Task ExportsAttributesWithoutGuessingDefaultsForParameterizedConstructors()
     {
         var schema = new Schema([], [new CustomMarkType()]);
@@ -95,6 +111,30 @@ public class SchemaSerializerTests
 
     private static JsonElement GetDefault(JsonElement types, string type, string attribute) =>
         types.GetProperty(type).GetProperty("attrs").GetProperty(attribute).GetProperty("default");
+
+    private sealed class FormattingNode() : Node("formatting")
+    {
+        protected override Type AttributeType => typeof(FormattingAttributes);
+        protected override string[] Tags => [];
+        public override INode GetHtmlNode(IDocument document) => throw new NotSupportedException();
+    }
+
+    private enum DisplayMode
+    {
+        Normal,
+        Compact
+    }
+
+    private sealed record FormattingAttributes : NodeAttributes
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        [JsonConverter(typeof(JsonStringEnumConverter<DisplayMode>))]
+        public DisplayMode Mode { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        [JsonNumberHandling(JsonNumberHandling.WriteAsString)]
+        public int Index { get; init; }
+    }
 
     private sealed class CustomMarkType() : Mark("custom")
     {
