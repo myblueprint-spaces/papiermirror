@@ -4,6 +4,33 @@ PapierMirror is a  [ProseMirror](https://github.com/ProseMirror/prosemirror) lib
 ## Requirements
 .NET 10.
 
+## Sharing supported types with a ProseMirror client
+
+Use `PapierMirrorJson.SerializeSchema` to send the registered node and mark names and their attribute definitions to the editor. Registration order is preserved. For example, a server that accepts paragraphs with bold text and links can export this schema.
+
+```csharp
+using MyBlueprint.PapierMirror;
+using MyBlueprint.PapierMirror.Json;
+using MyBlueprint.PapierMirror.Models.Marks;
+using MyBlueprint.PapierMirror.Models.Nodes;
+
+var schema = new Schema([new Document(), new Paragraph(), new TextNode()], [new Strong(), new Link()]);
+var json = PapierMirrorJson.SerializeSchema(schema);
+```
+
+The result is a partial [ProseMirror schema spec](https://prosemirror.net/docs/ref/#model.SchemaSpec). Supply content rules on the client before constructing the schema. Add DOM parsing and rendering functions if the editor uses them.
+
+```js
+import { Schema } from "prosemirror-model";
+
+const spec = JSON.parse(json);
+spec.nodes.doc.content = "paragraph+";
+spec.nodes.paragraph.content = "text*";
+const schema = new Schema(spec);
+```
+
+Attributes use their camel-case JSON names or explicit `JsonPropertyName` overrides. Defaults come from fresh attribute objects, so document text and sample values on registered nodes and marks stay out of the export. A required attribute has no `default` entry. If the serializer cannot construct the attribute object without arguments, all its attributes are treated as required. An explicit `default: null` makes an attribute optional.
+
 ## Rendering with Razor
 `MyBlueprint.PapierMirror.Razor` renders a PapierMirror `Node` tree with Razor components. It needs no AngleSharp DOM and no `@Html.Raw`, and Razor HTML-encodes all text and attribute values. A `doc` node renders only its children, so the output is a fragment you can drop into any page.
 

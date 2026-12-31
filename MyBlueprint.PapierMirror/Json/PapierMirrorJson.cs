@@ -1,6 +1,9 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace MyBlueprint.PapierMirror.Json;
@@ -10,6 +13,71 @@ namespace MyBlueprint.PapierMirror.Json;
 /// </summary>
 public static class PapierMirrorJson
 {
+    /// <summary>
+    /// Serializes the supported models as a partial ProseMirror schema specification.
+    /// </summary>
+    /// <param name="schema">The nodes and marks supported by the server.</param>
+    /// <returns>JSON containing ordered node and mark specifications with their attribute definitions.</returns>
+    /// <remarks>
+    /// The client supplies content expressions, groups, parsing rules and rendering functions.
+    /// Defaults come from fresh attribute objects, never from the registered document instances.
+    /// </remarks>
+    /// <exception cref="ArgumentException">A type name is registered more than once.</exception>
+    public static string SerializeSchema(Schema schema)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+
+        var nodes = new JsonObject();
+        var marks = new JsonObject();
+        foreach (var node in schema.Nodes)
+        {
+            nodes.Add(node.Type, CreateSpec(node.AttributeType));
+        }
+
+        foreach (var mark in schema.Marks)
+        {
+            if (nodes.ContainsKey(mark.Type))
+            {
+                throw new ArgumentException($"'{mark.Type}' cannot be both a node and a mark.", nameof(schema));
+            }
+
+            marks.Add(mark.Type, CreateSpec(mark.AttributeType));
+        }
+
+        return new JsonObject { ["nodes"] = nodes, ["marks"] = marks }.ToJsonString();
+    }
+
+    private static JsonObject CreateSpec(Type attributeType)
+    {
+        // Use the JSON contract to include custom wire names and attributes that are null by default.
+        var contract = JsonSerializerOptions.Web.GetTypeInfo(attributeType);
+        var instance = contract.CreateObject?.Invoke();
+        var defaults = instance == null ? null : JsonSerializer.SerializeToNode(instance, contract);
+        var attributes = new JsonObject();
+        foreach (var property in contract.Properties)
+        {
+            var ignore = (property.AttributeProvider as MemberInfo)?.GetCustomAttribute<JsonIgnoreAttribute>();
+            if (property.Get == null || property.IsExtensionData || ignore?.Condition == JsonIgnoreCondition.WhenWriting)
+            {
+                continue;
+            }
+
+            // ProseMirror treats an absent default as required, and an explicit null as optional.
+            var attribute = new JsonObject();
+            if (!property.IsRequired && instance != null && defaults is JsonObject values)
+            {
+                // A property omitted by WhenWritingDefault may have a non-null default such as false or 0.
+                attribute["default"] = values.TryGetPropertyValue(property.Name, out var value)
+                    ? value?.DeepClone()
+                    : JsonSerializer.SerializeToNode(property.Get(instance), JsonSerializerOptions.Web);
+            }
+
+            attributes.Add(property.Name, attribute);
+        }
+
+        return attributes.Count == 0 ? new JsonObject() : new JsonObject { ["attrs"] = attributes };
+    }
+
     /// <summary>
     /// Return the <see cref="JsonSerializerOptions"/> for serializing and deserializing PapierMirror documents.
     /// </summary>
